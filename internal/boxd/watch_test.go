@@ -1,6 +1,7 @@
 package boxd
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -107,6 +108,7 @@ type fakeJob struct {
 	log         string
 	meta        string
 	endedAt     int64
+	times       string // .times as the scan prints it, with commas
 }
 
 // SetConfigIf decides on a copy, without the lock (decide runs Exec), as
@@ -231,7 +233,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 		b.WriteString(f.counters)
 		for _, j := range f.jobs[box] {
 			if skip[j.name] && j.state == "done" {
-				fmt.Fprintf(&b, "J %s done - 0 - -\n", j.name) // scanScript reads nothing of these
+				fmt.Fprintf(&b, "J %s done - 0 - - -\n", j.name) // scanScript reads nothing of these
 				continue
 			}
 			meta, tail := "-", "-"
@@ -251,7 +253,7 @@ func (f *fakeIncus) Exec(_ context.Context, box, script string, args ...string) 
 			if exit == "" {
 				exit = "-"
 			}
-			fmt.Fprintf(&b, "J %s %s %s %d %s %s\n", j.name, j.state, exit, j.endedAt, meta, tail)
+			fmt.Fprintf(&b, "J %s %s %s %d %s %s %s\n", j.name, j.state, exit, j.endedAt, meta, tail, cmp.Or(j.times, "-"))
 		}
 		return []byte(b.String()), nil
 	}
@@ -511,6 +513,8 @@ func TestWatcherFollowsAJobFromStartToEnd(t *testing.T) {
 		f.jobs["widget"][0].state, f.jobs["widget"][0].exit = "done", "1"
 		f.jobs["widget"][0].endedAt = t0.Add(4 * time.Minute).Unix()
 		f.jobs["widget"][0].log += "FAIL\n"
+		f.jobs["widget"][0].meta = strings.Replace(metaJSON, "{", `{"setup":{"box":"new","boxMs":31000,"syncMs":4000},`, 1)
+		f.jobs["widget"][0].times = "0,1200,140000"
 	})
 	c.add(3 * time.Second)
 	w.Poll(context.Background())
@@ -526,6 +530,9 @@ func TestWatcherFollowsAJobFromStartToEnd(t *testing.T) {
 			ends++
 			if r.Seconds != 180 {
 				t.Errorf("seconds %v", r.Seconds)
+			}
+			if b, _ := json.Marshal(r.Job.Phases); string(b) != `{"box":"new","boxMs":31000,"sendMs":4000,"lockMs":0,"checkoutMs":1200,"commandMs":140000}` {
+				t.Errorf("phases %s", b)
 			}
 		}
 	}
@@ -865,6 +872,11 @@ func TestJobEndedBeatsTheBoxGoing(t *testing.T) {
 	if st := w.State(); len(st.Jobs) != 1 || st.Jobs[0].State != dash.JobRunning {
 		t.Fatalf("the throwaway's job isn't seen: %+v", st.Jobs)
 	}
+	// It ends, and box reports it before the next poll.
+	f.set(func() {
+		j := &f.jobs["tmp-1a2b"][0]
+		j.state, j.exit, j.times = "done", "0", "0,1200,30000"
+	})
 	srv := httptest.NewServer((&Server{W: w}).Handler())
 	defer srv.Close()
 	body := `{"box":"tmp-1a2b","id":"20261124-180100-ab12","exit":0,"endedAt":"2026-11-24T18:02:30Z","tail":"x\nPASS\n"}`
@@ -879,6 +891,9 @@ func TestJobEndedBeatsTheBoxGoing(t *testing.T) {
 	st := w.State()
 	if len(st.Jobs) != 1 || st.Jobs[0].Result() != dash.ResultPass || st.Jobs[0].Tail != "x\nPASS\n" {
 		t.Fatalf("after the box went: %+v", st.Jobs)
+	}
+	if p := st.Jobs[0].Phases; p == nil || p.CommandMs == nil || *p.CommandMs != 30000 {
+		t.Errorf("phases = %+v, want the command's 30s", p)
 	}
 }
 

@@ -297,3 +297,12 @@ test("a chart's jobs open as the PC's own, which are the ones it counts", async 
   const href = await busiest.locator("a.hbar").first().getAttribute("href");
   assert.equal(new URLSearchParams(href.split("?")[1]).get("machine"), machines[0].id);
 });
+
+test("shows where the time goes by phase", async (t) => {
+  const { page, errors } = await historyPage(t);
+  await page.getByRole("radio", { name: "Week" }).click();
+  const card = page.locator(".chart").filter({ has: page.getByRole("heading", { name: "Where the time goes", exact: true }) });
+  await card.getByRole("rowheader", { name: "Command" }).waitFor();
+  assert.deepEqual(await card.locator("tbody th").allTextContents(), ["Queue", "New box", "Stopped box", "Reused box", "Running box", "Send", "Wait for checkout", "Check out", "Command"]);
+  assert.deepEqual(errors, []);
+});

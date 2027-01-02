@@ -435,6 +435,7 @@ func (w *Watcher) applyJobs(now time.Time, ins []Instance, scans map[string][]sc
 				if j.EndedAt == nil {
 					j.EndedAt = &now
 				}
+				j.Phases = s.phases()
 			case "died":
 				if first, ok := w.died[key]; !ok {
 					w.died[key] = now

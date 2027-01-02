@@ -393,6 +393,9 @@ type Job struct {
 	// Usage is what its box used while it ran, set when it ends. Null when it ran too briefly to
 	// be read, or ended before boxd kept this (#177).
 	Usage *Usage `json:"usage,omitempty"`
+	// Phases is where its time went, set when it ends. Null when nothing measured it: it was
+	// lost, its box is older than that, or it ended before boxd kept this (#237).
+	Phases *Phases `json:"phases,omitempty"`
 	// Ticket is the job's ticket in the fleet's queue (Ticket.Job), for one that waited in this
 	// host's queue with a place in that one (#850): the two are the same run.
 	Ticket string `json:"ticket,omitempty"`
@@ -440,6 +443,20 @@ type RunSetup struct {
 	BoxMs  int64  `json:"boxMs"`
 	Box    string `json:"box"`
 	SyncMs int64  `json:"syncMs"`
+}
+
+// Phases is where a job's time went besides the queue (QueuedAt to StartedAt), in milliseconds,
+// each measured by the process that did it. Null is not measured. Box, BoxMs and SendMs are
+// RunSetup's: SendMs is making and sending the snapshot, or only sending it for a queued job. The
+// wrapper in the box measures the rest: LockMs is the wait for another job to leave the checkout,
+// and CheckoutMs the fetch, the checkout and a new box's wait for its network.
+type Phases struct {
+	Box        string `json:"box,omitempty"`
+	BoxMs      *int64 `json:"boxMs"`
+	SendMs     *int64 `json:"sendMs"`
+	LockMs     *int64 `json:"lockMs"`
+	CheckoutMs *int64 `json:"checkoutMs"`
+	CommandMs  *int64 `json:"commandMs"`
 }
 
 // MaxJobMetaBytes is the metadata read budget for job logs and dashboard scans.
@@ -732,6 +749,7 @@ type History struct {
 	Previous Totals    `json:"previous"`
 	// The whole range's, worked out from its jobs and minute samples (summary.go).
 	RunTimes RunTimeSet         `json:"runTimes"`
+	Phases   []PhaseTime        `json:"phases"`
 	SizeUse  []SizeUse          `json:"sizeUse"`
 	BoxTime  map[string]BoxTime `json:"boxTime"` // by size
 	// BoxTimeSince is the hour of the range's first box data, when that is over a bucket after the

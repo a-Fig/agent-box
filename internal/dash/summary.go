@@ -42,6 +42,68 @@ type RunTimeSet struct {
 	ByKind   map[string]RunTimes `json:"byKind"`
 }
 
+// PhaseTime is how long one phase of a run took over the range's passed and failed jobs that have
+// Phases, in seconds to a tenth. Jobs is how many had the phase: most never queue or wait for the
+// checkout. Total adds them up, so the phases' totals compare as shares of all the time.
+type PhaseTime struct {
+	Phase string  `json:"phase"` // one of phaseOrder
+	Jobs  int     `json:"jobs"`
+	P50   float64 `json:"p50"`
+	P90   float64 `json:"p90"`
+	Total float64 `json:"total"`
+}
+
+// phaseOrder is a run's phases as they happen. Getting a box is split by how (RunSetup.Box), as a
+// new one takes far longer than one that is up.
+var phaseOrder = []string{"queue", "box-new", "box-started", "box-reused", "box-ready", "send", "lock", "checkout", "command"}
+
+// LockWaitMs is the shortest wait for the checkout that counts as one: taking a free lock takes a
+// few milliseconds.
+const LockWaitMs = 500
+
+// PhaseTimesOf is the phases of the jobs that started from start to upto, in phaseOrder, without
+// the phases no job had.
+func PhaseTimesOf(jobs []Job, start, upto time.Time) []PhaseTime {
+	secs := map[string][]float64{}
+	for _, j := range finished(jobs, start, upto) {
+		p := j.Phases
+		if p == nil {
+			continue
+		}
+		add := func(phase string, ms *int64) {
+			if ms != nil {
+				secs[phase] = append(secs[phase], float64(*ms)/1000)
+			}
+		}
+		if j.QueuedAt != nil && !j.QueuedAt.After(j.StartedAt) {
+			ms := j.StartedAt.Sub(*j.QueuedAt).Milliseconds()
+			add("queue", &ms)
+		}
+		add("box-"+p.Box, p.BoxMs)
+		add("send", p.SendMs)
+		if p.LockMs != nil && *p.LockMs >= LockWaitMs {
+			add("lock", p.LockMs)
+		}
+		add("checkout", p.CheckoutMs)
+		add("command", p.CommandMs)
+	}
+	tenth := func(f float64) float64 { return math.Round(f*10) / 10 }
+	out := []PhaseTime{}
+	for _, phase := range phaseOrder {
+		ds := secs[phase]
+		if len(ds) == 0 {
+			continue
+		}
+		slices.Sort(ds)
+		total := 0.0
+		for _, d := range ds {
+			total += d
+		}
+		out = append(out, PhaseTime{Phase: phase, Jobs: len(ds), P50: tenth(percentile(ds, 50)), P90: tenth(percentile(ds, 90)), Total: tenth(total)})
+	}
+	return out
+}
+
 // CPUFullSeconds is how long in total a job is at 90% CPU or more before it counts as having
 // filled its CPUs, since short bursts are normal.
 const CPUFullSeconds = 30

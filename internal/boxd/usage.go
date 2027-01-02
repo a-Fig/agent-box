@@ -305,8 +305,9 @@ func (w *Watcher) useSamples(now time.Time) []sample {
 }
 
 // lastReading reads box once more as box reports that its job ended. Otherwise whatever happened
-// since the last poll, such as the out-of-memory kill that ended the job, would be missed. It is a
-// best effort: the job's end is recorded either way.
+// since the last poll, such as the out-of-memory kill that ended the job, would be missed. It also
+// keeps the job's timings, which the report doesn't carry. It is a best effort: the job's end is
+// recorded either way.
 func (w *Watcher) lastReading(ctx context.Context, b dash.JobEndedBody) {
 	w.mu.Lock()
 	w.init()
@@ -329,10 +330,18 @@ func (w *Watcher) lastReading(ctx context.Context, b dash.JobEndedBody) {
 		if in.Name != b.Box || in.Status != "Running" {
 			continue
 		}
-		if _, cs := w.scanAll(ctx, []Instance{in}); cs[in.Name] != nil {
-			w.mu.Lock()
+		scans, cs := w.scanAll(ctx, []Instance{in})
+		w.mu.Lock()
+		if cs[in.Name] != nil {
 			w.track(now, in, cs[in.Name])
-			w.mu.Unlock()
 		}
+		for _, s := range scans[in.Name] {
+			for _, j := range w.live {
+				if s.Job == j.Box+"."+j.ID && j.ID == b.ID {
+					j.Phases = s.phases()
+				}
+			}
+		}
+		w.mu.Unlock()
 	}
 }
