@@ -537,7 +537,19 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 		Counted:    c.counted != nil && c.sandbox != nil,
 	}
 
+	if o.trace != nil {
+		o.trace.setup.Repo = prepared.repo.Name
+		o.trace.setup.Host = c.host.Name
+		o.trace.setup.HostKind = c.host.Kind
+		o.trace.setup.BoxMode = "cloud"
+		o.trace.setup.SnapshotMs = prepared.snap.took.Milliseconds()
+	}
+	incStart := time.Now()
 	bundle := c.smallerBundle(ctx, prepared)
+	if o.trace != nil {
+		o.trace.setup.IncCheckMs = time.Since(incStart).Milliseconds()
+		o.trace.setBundle(prepared.snap.bundle, bundle)
+	}
 	f, err := os.Open(bundle)
 	if err != nil {
 		return JobResult{Code: 1}, nil, err
@@ -573,14 +585,21 @@ func (c *cloudHost) start(ctx context.Context, o RunOpts, sz mode.Size, prepared
 	}()
 
 	follow := func() (JobResult, *turnAwayInfo, error) {
+		if o.trace != nil {
+			o.trace.markSetupDone(time.Now())
+		}
 		fmt.Fprintf(c.app.Err, "box: job %s on %s%s\n", pubID.ID, pubID.Box, onHost(c.host.Name))
 		c.reportJobStart(ctx, pubID, prepared.info, size, sz.GPU, prepared.snap.source)
 		r, err := c.follow(ctx, pubID, o.Wait, prepared.snap.source)
 		return r, nil, err
 	}
 
+	uploadStart := time.Now()
 	resp, err := c.doRequest(ctx, http.MethodPost, "/v1/jobs", mw.FormDataContentType(), pr)
 	pr.Close()
+	if o.trace != nil {
+		o.trace.setup.UploadMs = time.Since(uploadStart).Milliseconds()
+	}
 	hostCopy := c.host
 	unconfirmed := JobResult{Job: pubID.ID, Box: pubID.Box, Host: c.host.Name, Code: 1, Source: prepared.snap.source, fleetHost: &hostCopy}
 	if err != nil {
@@ -759,6 +778,12 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 
 			month := c.reportEnd(ctx, pubID, j)
 			r.State, r.Code, r.Digest, r.Cost = stateDone, j.exitCode(), cloudDigest(j.Report), c.makeCost(j, month)
+			var endedAt *time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				t := j.EndedAt.UTC()
+				endedAt = &t
+				r.ended = t
+			}
 			completion := completionExited
 			if j.State == "cancelled" && c.app.exists(pubID.ID, ".notified") {
 				completion = completionCancelled
@@ -772,6 +797,7 @@ func (c *cloudHost) follow(ctx context.Context, pubID jobID, wait time.Duration,
 				Completion: completion,
 				Source:     source,
 				Cost:       r.Cost,
+				EndedAt:    endedAt,
 				Locator:    &fleetHost{Name: c.host.Name, Kind: c.host.Kind, Endpoint: c.host.Endpoint, Mode: c.host.Mode},
 			})
 			return r, nil

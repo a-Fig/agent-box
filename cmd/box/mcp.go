@@ -475,6 +475,43 @@ func jobResult(r JobResult, err error, log string, warnings []string) map[string
 
 // callTool runs one tool and returns its MCP result.
 func callTool(ctx context.Context, base *App, params json.RawMessage, notify func(jobNotice)) (res map[string]any) {
+	callBegan := time.Now()
+	var tmeta toolTelemetry
+	var attemptID, jobID string
+	var warnings []string
+	var safetyNetFired bool
+	a := *base
+	// Deferred first so it runs last (after safetyNet adds its prefix to res)
+	// and measures the final payload returned to the agent (#916).
+	defer func() {
+		if a.telemetryOff() {
+			return
+		}
+		tmeta.DurMs = time.Since(callBegan).Milliseconds()
+		tmeta.RespBytes = mcpResponseBytes(res)
+		tmeta.Warnings = len(warnings)
+		tmeta.SafetyNet = safetyNetFired
+		tmeta.ClientCancelled = errors.Is(context.Cause(ctx), errClientCancelled)
+		if res != nil {
+			if isErr, ok := res["isError"].(bool); ok {
+				tmeta.IsError = isErr
+			}
+		}
+		if tmeta.ClientCancelled {
+			tmeta.ErrKind = "cancelled"
+		} else if tmeta.ErrKind == "" {
+			tmeta.ErrKind = classifyToolError(mcpResultText(res), tmeta.State, tmeta.IsError)
+		}
+		if tmeta.Name != "" {
+			a.recordTelemetry(telemetryEvent{
+				Type:      evTool,
+				AttemptID: attemptID,
+				Job:       jobID,
+				Tool:      &tmeta,
+			})
+		}
+	}()
+
 	var p struct {
 		Name      string   `json:"name"`
 		Arguments toolArgs `json:"arguments"`
@@ -485,21 +522,22 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
+		tmeta.Name = "unknown"
+		tmeta.ErrKind = "validation"
 		return textResult("bad arguments: "+err.Error(), true)
 	}
+	tmeta.Name = p.Name
 	args := p.Arguments
 	if args.GPU {
 		args.Size = mode.WithGPU(args.Size)
 	}
 	out := &tailBuffer{max: 32 << 10}
-	a := *base
 	a.Out, a.Err = out, out
 	if p.Meta.ThreadID != "" {
 		a.Thread = p.Meta.ThreadID
 	}
 	a.Notify = notify
 	a.KeepEnded = endedKeep // a throwaway outlives its job, for box_pull and the log
-	var warnings []string
 	a.Warn = func(message string) { warnings = append(warnings, message) }
 	if p.Name != "box_tell" { // which starts a send of its own
 		a.resendNotes()
@@ -508,6 +546,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 	// Say what finished since the agent last looked (push.go). A held box_run
 	// would say it when it is long stale.
 	if net := a.safetyNet(args.ID); net != "" && (p.Name != "box_run" || !a.holdsRuns()) {
+		safetyNetFired = true
 		defer func() {
 			if c, ok := res["content"].([]map[string]any); ok && len(c) > 0 {
 				c[0]["text"] = net + fmt.Sprint(c[0]["text"])
@@ -525,6 +564,24 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 
 	result := func(r JobResult, err error, log string) map[string]any {
 		a.rememberFailure(r, err)
+		if r.Job != "" {
+			jobID = r.Job
+		}
+		if r.attemptID != "" && attemptID == "" {
+			attemptID = r.attemptID
+		}
+		st := r.State
+		if st == stateDetached {
+			st = stateRunning
+		}
+		tmeta.State = st
+		tmeta.Push = r.Push
+		if st != "" && st != stateRunning && st != stateQueued {
+			tmeta.ExitCode = telemetryIntPtr(r.Code)
+		}
+		if st == stateDone {
+			tmeta.Digest = classifyDigest(r.Digest)
+		}
 		if hint := a.tellHint(tellByMCP); hint != "" && letDown(r, err) {
 			warnings = append(warnings, hint)
 		}
@@ -589,9 +646,27 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		return res
 	case "box_cancel":
+		var parsedCancelID string
+		if id, perr := parseJobID(args.ID); perr == nil && len(id.ID) <= maxQualifiedJobIDLength {
+			parsedCancelID = id.ID
+			if rec, err := a.readWatchRecord(id.ID); err == nil {
+				jobID = id.ID
+				attemptID = rec.AttemptID
+			}
+		}
 		removed, cancelled, c, err := a.CancelAny(ctx, args.ID)
 		if err != nil {
 			return textResult(err.Error(), true)
+		}
+		if parsedCancelID != "" {
+			jobID = parsedCancelID
+		}
+		if (removed || cancelled) && jobID != "" {
+			a.recordDelivery(attemptID, jobID, time.Time{}, deliveryTelemetry{
+				Method:   "cancelled",
+				State:    "cancelled",
+				ExitCode: telemetryIntPtr(exitDetached),
+			})
 		}
 		if removed {
 			res := textResult("removed "+args.ID+" from the queue; it never ran", false)
@@ -612,6 +687,10 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		return textResult(withWarnings("pulled to "+dest), false)
 	case "box_run":
+		tmeta.Size = args.Size
+		tmeta.GPU = args.GPU
+		tmeta.NewBox = args.New || args.Fresh
+		tmeta.PinnedHost = args.Host != ""
 		if args.Dir == "" || args.Command == "" {
 			return textResult("dir and command are required", true)
 		}
@@ -637,8 +716,9 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		// Only a run whose result can be pushed is queued: nothing else
 		// would hear when it starts (docs/queue.md).
 		queue := push && (args.Queue == nil || *args.Queue) && a.canPush()
-		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep, KeepFor: keepFor})
-		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env)}
+		attemptID = a.newAttemptID()
+		r, err := a.Run(ctx, RunOpts{Dir: args.Dir, Cmd: []string{args.Command}, New: args.New, Fresh: args.Fresh, Size: args.Size, Wait: wait, Env: args.Env, Timeout: timeout, Reason: reason, Queue: queue, Wake: args.Queue == nil || *args.Queue, User: args.User, Host: args.Host, Keep: args.Keep, KeepFor: keepFor, attemptID: attemptID})
+		info := jobMeta{Reason: reason, Command: displayCommand([]string{args.Command}), Agent: agentInfo{Worktree: filepath.FromSlash(args.Dir)}, Source: r.Source, envKey: envKey(args.Env), attemptID: attemptID}
 		startWatch := func(throwaway, queued bool) bool {
 			return a.startWatch(info, r.Job, r.fleetHost, isGPUSize(args.Size), throwaway, queued)
 		}
@@ -650,6 +730,7 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				defer detach()
 			}
 		}
+		tmeta.Held = holding
 		switch {
 		case err != nil:
 		case r.Job == "" && r.State == statePaused:
@@ -689,6 +770,17 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				}
 				a.markNotified(r.Job, "box_run")
 				a.markFolded(r.Job, folded)
+				if end.Completion != completionCancelled {
+					rec := jobRecord{Job: r.Job, Host: r.fleetHost, AttemptID: attemptID}
+					if saved, rerr := a.readWatchRecord(r.Job); rerr == nil {
+						rec = saved
+						if rec.AttemptID == "" {
+							rec.AttemptID = attemptID
+						}
+					}
+					a.recordEndDelivery(rec, end, "held", 0, 0, 0, len(folded))
+					a.recordSupersededDeliveries(folded)
+				}
 				return result(r, err, end.Tail)
 			}
 		} else if holding && r.State == stateDetached {
@@ -699,15 +791,42 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			}
 			out.reset() // the follow prints the log from its start
 			r, err := lookup.job(ctx, 0)
+			if err == nil && r.State == stateDone {
+				d := deliveryTelemetry{
+					Host:      r.Host,
+					HostKind:  hostKindOf(r.fleetHost),
+					Method:    "held",
+					State:     stateDone,
+					ExitCode:  telemetryIntPtr(r.Code),
+					Digest:    classifyDigest(r.Digest),
+					TailBytes: len(out.String()),
+				}
+				fillDeliveryPhases(&d, r.Timing)
+				a.recordDelivery(attemptID, r.Job, r.ended, d)
+			}
 			return result(r, err, out.String())
 		}
 		log := out.String()
+		if err == nil && r.State == stateDone && r.Job != "" {
+			d := deliveryTelemetry{
+				Host:      r.Host,
+				HostKind:  hostKindOf(r.fleetHost),
+				Method:    "inline",
+				State:     stateDone,
+				ExitCode:  telemetryIntPtr(r.Code),
+				Digest:    classifyDigest(r.Digest),
+				TailBytes: len(log),
+			}
+			fillDeliveryPhases(&d, r.Timing)
+			a.recordDelivery(attemptID, r.Job, r.ended, d)
+		}
 		if r.State == stateDetached && r.Push != nil && *r.Push {
 			log = dropReattachLines(log)
 		}
 		return result(r, err, log)
 	case "box_job":
 		if args.ID == "" && args.Offset == nil && args.Limit == nil {
+			tmeta.JobMode = "list"
 			jobs, err := a.listJobs(ctx, "")
 			if err != nil {
 				return textResult(withWarnings(err.Error()), true)
@@ -735,12 +854,29 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			res["structuredContent"] = map[string]any{"jobs": append([]JobInfo{}, jobs...), "warnings": append([]string{}, warnings...)}
 			return res
 		}
-		a.awaitStart(ctx, args.ID)
+		if id, perr := parseJobID(args.ID); perr == nil && len(id.ID) <= maxQualifiedJobIDLength {
+			a.awaitStart(ctx, id.ID)
+		}
 		lookup, err := a.lookupJob(args.ID)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
+		effectiveID := lookup.id.ID
+		knownLocally := false
+		if rec, rerr := a.readWatchRecord(effectiveID); rerr == nil {
+			knownLocally = true
+			attemptID = rec.AttemptID
+		} else if id, perr := parseJobID(args.ID); perr == nil && id.ID != effectiveID {
+			if rec, rerr := a.readWatchRecord(id.ID); rerr == nil {
+				knownLocally = true
+				attemptID = rec.AttemptID
+			}
+		}
+		if knownLocally || lookup.app.deliveryMethod(effectiveID) != "" {
+			jobID = effectiveID
+		}
 		if args.Offset != nil || args.Limit != nil {
+			tmeta.JobMode = "page"
 			var off, lim int64
 			if args.Offset != nil {
 				off = *args.Offset
@@ -753,14 +889,30 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 				// The box can't be read (gone, most likely): its recorded end
 				// is all there is. A bad offset or limit is still an error.
 				if end != nil {
+					jobID = effectiveID
 					box := lookup.id.Box
 					a.warn("box: can't read the log from " + box + " (" + firstLine(err.Error()) + "); this is the tail recorded when the job ended")
 					return result(JobResult{Job: lookup.id.ID, Box: box, Host: lookup.host, State: stateDone, Code: end.Code, Digest: end.Digest, Timing: end.Timing, Used: end.Used, Source: end.Source, Cost: end.Cost, recorded: true}, nil, end.Tail)
 				}
 				return textResult(err.Error(), true)
 			}
+			jobID = effectiveID
 			return pageResult(pg)
 		}
+		tmeta.JobMode = "follow"
+		tmeta.WaitZero = args.Wait == "0" || args.Wait == "0s"
+		told := func(job string) bool { // a started ticket's marker says "moved", not that its end was told
+			who := a.notifiedBy(job)
+			return who != "" && who != "moved"
+		}
+		wasDelivered := told(effectiveID) || lookup.app.deliveryMethod(effectiveID) != "" ||
+			(effectiveID != args.ID && (told(args.ID) || lookup.app.deliveryMethod(args.ID) != ""))
+		tmeta.PostPushReread = lookup.app.wasPushedOrHeld(effectiveID) ||
+			(effectiveID != args.ID && lookup.app.wasPushedOrHeld(args.ID))
+		activeWatch := !wasDelivered && !a.exists(effectiveID, ".ended") &&
+			(a.leaseHeld(effectiveID, ".watch") || a.attached(effectiveID) ||
+				(effectiveID != args.ID && (a.leaseHeld(args.ID, ".watch") || a.attached(args.ID))))
+		tmeta.RedundantPoll = activeWatch
 		wait, err := mcpDuration("wait", args.Wait, 10*time.Minute)
 		if err != nil {
 			return textResult(err.Error(), true)
@@ -769,14 +921,36 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 			wait = jobLook // to job, 0 is no limit: the call would block until the job ends
 		}
 		if j, queued, err := lookup.queued(ctx); err == nil && queued {
+			jobID = effectiveID
 			if j.Source == nil {
 				j.Source = lookup.app.savedJobSource(lookup.id)
 			}
 			return result(JobResult{Job: lookup.id.ID, Box: j.Box, Host: lookup.host, State: stateQueued, Position: j.Position, Why: j.Why, Source: j.Source}, nil, "")
 		}
 		r, err := lookup.job(ctx, wait)
+		if err == nil {
+			jobID = effectiveID
+		}
 		if ctx.Err() == nil { // else nobody reads this result: the push still tells the end
 			a.markRead(lookup.id.ID, r, err, "box_job")
+			if err == nil && r.State == stateDone && !wasDelivered {
+				endedAt := r.ended
+				var savedEnd jobEnd
+				if readJSON(a.statePath(lookup.id.ID, ".ended"), &savedEnd) == nil && savedEnd.EndedAt != nil && endedAt.IsZero() {
+					endedAt = *savedEnd.EndedAt
+				}
+				d := deliveryTelemetry{
+					Host:      r.Host,
+					HostKind:  hostKindOf(r.fleetHost),
+					Method:    "box_job",
+					State:     stateDone,
+					ExitCode:  telemetryIntPtr(r.Code),
+					Digest:    classifyDigest(r.Digest),
+					TailBytes: len(out.String()),
+				}
+				fillDeliveryPhases(&d, r.Timing)
+				lookup.app.recordDelivery(attemptID, lookup.id.ID, endedAt, d)
+			}
 		}
 		return result(r, err, out.String())
 	}

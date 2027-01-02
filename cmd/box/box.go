@@ -1223,6 +1223,9 @@ type RunOpts struct {
 	Keep []string
 	// KeepFor is how long they are kept (keep.go). Run fills it in when the caller leaves it 0.
 	KeepFor time.Duration
+
+	attemptID string    // client telemetry attempt ID (#916)
+	trace     *runTrace // internal per-attempt setup trace
 }
 
 // exitTimeout is the exit code of a command the box killed at its timeout,
@@ -1317,42 +1320,113 @@ type JobResult struct {
 	dropped   bool       // it left the queue without running
 	// paused is when box saw the job paused during its run (#319), RFC3339 times
 	// space-separated, for a done job's result. A string keeps JobResult comparable.
-	paused string
+	paused    string
+	attemptID string // client telemetry attempt ID (#916); plain string keeps JobResult comparable
 }
 
 // Run syncs the worktree to a box, runs the command there and follows its
 // output.
-func (a *App) Run(ctx context.Context, o RunOpts) (JobResult, error) {
+func (a *App) Run(ctx context.Context, o RunOpts) (r JobResult, err error) {
+	if o.attemptID == "" {
+		o.attemptID = a.newAttemptID()
+	}
+	trace := newRunTrace(o.attemptID, time.Now())
+	o.trace = trace
+	defer func() {
+		r.attemptID = o.attemptID
+		a.finishRunTrace(trace, o, r, err)
+	}()
 	o.New = o.New || o.Fresh
 	if len(o.Cmd) == 0 {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, errors.New("no command given")
 	}
 	if o.New && o.Box != "" {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, errors.New("--box and --new don't mix")
 	}
 	if o.Wait < 0 {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, errors.New("wait can't be negative")
 	}
 	if err := checkEnv(o.Env); err != nil {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, err
 	}
 	if err := checkKeep(o.Keep); err != nil {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, err
 	}
-	var err error
 	if o.KeepFor, err = runKeepFor(o); err != nil {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, err
 	}
 	sz, err := lookupSize(o.Size)
 	if err != nil {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, err
 	}
+	trace.setup.Size, trace.setup.GPU = sz.Name, sz.GPU
+	trace.setup.Kind = dash.Classify(displayCommand(o.Cmd), sz.GPU)
 	if o.Timeout < 0 {
+		trace.setup.FailPhase = "validate"
 		return JobResult{Code: 2}, errors.New("timeout must be positive")
 	}
-	r, err := a.runDispatch(ctx, o, sz)
+	r, err = a.runDispatch(ctx, o, sz)
 	a.rememberRun(r, err, sz.Name)
 	return r, err
+}
+
+func (a *App) finishRunTrace(trace *runTrace, o RunOpts, r JobResult, err error) {
+	if trace == nil {
+		return
+	}
+	s := trace.setup
+	if s.Kind == "" && len(o.Cmd) > 0 {
+		s.Kind = dash.Classify(displayCommand(o.Cmd), s.GPU)
+	}
+	if s.Host == "" {
+		if r.Host != "" {
+			s.Host = r.Host
+		} else if r.fleetHost != nil {
+			s.Host = r.fleetHost.Name
+		}
+	}
+	if s.HostKind == "" && r.fleetHost != nil {
+		s.HostKind = hostKindOf(r.fleetHost)
+	}
+	if !trace.setupDone.IsZero() {
+		s.TotalSetupMs = max(int64(0), trace.setupDone.Sub(trace.began).Milliseconds())
+	} else {
+		s.TotalSetupMs = max(int64(0), time.Since(trace.began).Milliseconds())
+	}
+	switch {
+	// An error after setup came from following the job, which still started.
+	case err != nil && trace.setupDone.IsZero():
+		s.Outcome = "error"
+	case r.State == stateQueued:
+		s.Outcome = "queued"
+		s.FailPhase = ""
+		if r.Why != "" {
+			s.Why = r.Why
+		}
+	case r.State == stateRefused || (r.State == statePaused && r.Job == ""):
+		s.Outcome = "refused"
+	default:
+		s.Outcome = "started"
+		s.FailPhase = ""
+		s.Why = ""
+	}
+	job := r.Job
+	if job == "" {
+		job = trace.job
+	}
+	a.recordTelemetry(telemetryEvent{
+		Type:      evRunSetup,
+		AttemptID: trace.attemptID,
+		Job:       job,
+		Setup:     &s,
+	})
 }
 
 func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost *fleetHost, prepared *fleetRun) (JobResult, *turnAwayInfo, error) {
@@ -1378,10 +1452,22 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		var err error
 		rp, err = openRepo(ctx, a.R, o.Dir)
 		if err != nil {
+			if o.trace != nil {
+				o.trace.setup.FailPhase = "repo"
+			}
 			return JobResult{Code: 1}, nil, err
 		}
 		a.warnSubmodules(ctx, rp.Top)
 		info = a.runInfo(ctx, rp, o, sz)
+	}
+	if o.trace != nil {
+		o.trace.setup.Repo = rp.Name
+		if a.jobHostName != "" {
+			o.trace.setup.Host = a.jobHostName
+		} else {
+			o.trace.setup.Host = a.Remote
+		}
+		o.trace.setup.HostKind = "incus"
 	}
 	box := o.Box
 	if box == "" {
@@ -1412,6 +1498,10 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		}
 		if targetHost != nil {
 			return JobResult{State: statePaused, Code: exitPaused}, &turnAwayInfo{why: why, msg: msg, queue: q}, nil
+		}
+		if o.trace != nil && why != "" {
+			o.trace.setup.Why = why
+			o.trace.setup.FailPhase = "host"
 		}
 		return a.turnAway(ctx, q, msg, why), nil, nil
 	}
@@ -1469,10 +1559,18 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 		var err error
 		snap, err = snapshot(ctx, a.R, rp.Top, id)
 		if err != nil {
+			if o.trace != nil {
+				o.trace.setup.FailPhase = "snapshot"
+			}
 			return JobResult{Code: 1}, nil, err
 		}
 		snapHere = snap.took
+		if o.trace != nil {
+			o.trace.setup.SnapshotMs = snap.took.Milliseconds()
+		}
 		defer os.RemoveAll(filepath.Dir(snap.bundle))
+	} else if o.trace != nil && o.trace.setup.SnapshotMs == 0 {
+		o.trace.setup.SnapshotMs = snap.took.Milliseconds()
 	}
 	info.setSource(snap.source)
 
@@ -1624,10 +1722,29 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	pushStart := time.Now()
 	history := jobrun.HistoryDir(rp.OriginKey)
 	bundle := a.smallerBundle(setupCtx, box, snap, workRoot+"/"+rp.Name, history)
+	incDur := time.Since(pushStart)
+	uploadStart := time.Now()
 	if _, err := a.incusOK(setupCtx, "file", "push", "--create-dirs", bundle, a.target(box)+remote+".bundle"); err != nil {
+		if o.trace != nil {
+			o.trace.setup.BoxMode = how
+			o.trace.setup.BoxMs = max(int64(0), (pushStart.Sub(setupStart) - snapHere).Milliseconds())
+			o.trace.setup.IncCheckMs = incDur.Milliseconds()
+			o.trace.setup.UploadMs = time.Since(uploadStart).Milliseconds()
+			o.trace.setBundle(snap.bundle, bundle)
+			o.trace.setup.FailPhase = "upload"
+		}
 		return uploadFailed(err)
 	}
-	info.Setup = &dash.RunSetup{BoxMs: (pushStart.Sub(setupStart) - snapHere).Milliseconds(), Box: how, SyncMs: (snap.took + time.Since(pushStart)).Milliseconds()}
+	uploadDur := time.Since(uploadStart)
+	boxMs := max(int64(0), (pushStart.Sub(setupStart) - snapHere).Milliseconds())
+	if o.trace != nil {
+		o.trace.setup.BoxMode = how
+		o.trace.setup.BoxMs = boxMs
+		o.trace.setup.IncCheckMs = incDur.Milliseconds()
+		o.trace.setup.UploadMs = uploadDur.Milliseconds()
+		o.trace.setBundle(snap.bundle, bundle)
+	}
+	info.Setup = &dash.RunSetup{BoxMs: boxMs, Box: how, SyncMs: (snap.took + incDur + uploadDur).Milliseconds()}
 	if err := a.pushMeta(setupCtx, box, remote, filepath.Dir(snap.bundle), info); err != nil {
 		a.warn(fmt.Sprintf("box: warning: recording %s.meta: %v", job, err))
 	}
@@ -1665,6 +1782,11 @@ func (a *App) runOnHost(ctx context.Context, o RunOpts, sz mode.Size, targetHost
 	fmt.Fprintf(a.Err, "box: job %s on %s%s%s\n", pubID.ID, box, onHost(hostName), as)
 	started = true
 	_, err = a.incusOK(setupCtx, "exec", a.target(box), "--", "bash", "-lc", startScript(job, id, rp.Name, payload(o), history, o.User, o.Keep, o.KeepFor))
+	if err == nil && o.trace != nil {
+		o.trace.markSetupDone(time.Now())
+	} else if err != nil && o.trace != nil {
+		o.trace.setup.FailPhase = "start"
+	}
 	if err == nil && a.Project != mode.Project {
 		// Counts the job's time from its start, not from its setup.
 		probe, cancel := a.probeCtx(ctx)
@@ -2011,7 +2133,9 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 		if end.Source == nil {
 			end.Source = a.savedJobSource(id)
 		}
-		if end.Took > 0 {
+		if end.EndedAt != nil {
+			end.endedAt = *end.EndedAt
+		} else if end.Took > 0 { // a record from before box saved the end time
 			end.endedAt = jobStart(id.Bare).Add(time.Duration(end.Took) * time.Second)
 		}
 		return end, true
@@ -2482,8 +2606,9 @@ func (a *App) attach(ctx context.Context, id jobID, wait time.Duration, source *
 		if reported {
 			r.Used = a.jobUsed(ctx, id.Bare) // boxd adds the job's use up as it takes the report
 		}
+		endedUTC := ended.UTC()
 		end := jobEnd{Host: a.jobHostName, Code: code, Took: max(0, int64(ended.Sub(jobStart(id.Bare))/time.Second)), Tail: keepTail(kept.lastLines(1 << 20)), Digest: r.Digest, Timing: r.Timing, Used: r.Used, Completion: completion, Source: r.Source,
-			Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}
+			EndedAt: &endedUTC, Locator: &fleetHost{Remote: a.Remote, Project: a.Project}}
 		a.recordEnd(job, end)
 		return r, nil
 	}

@@ -124,6 +124,7 @@ offload runs.
 | `box cancel <id>` | Stops a running job or removes a queued job. |
 | `box later "<task>"` | Wakes this agent's T3 Code thread on a task once the PC has room, one agent at a time ([details](docs/box.md#starting-when-the-pc-has-room)). |
 | `box pull <id> <path> <dir>` | Copies files out of a job's checkout. |
+| `box stats [--days 7] [--repo name] [--json]` | Summarizes this machine's local telemetry (sync/setup phases, MCP tool errors & waste signals, delivery latency). |
 | `box setup`, `box setup send` | Shows whether this machine's agents can use your hosts and whether it runs jobs itself, and turns either on or off; `send` turns the first on. |
 | `box setup modal`, `daytona`, `cloudflare` | Adds a metered cloud overflow ($25/mo default cap) or the free Cloudflare fleet manager, after showing costs (`--dry-run` previews). |
 | `box ui`, `box app` | Opens the dashboard in your browser or in a standalone window on Windows. |
@@ -186,6 +187,9 @@ long-term direction.
   system's name, and the last job's kind of host, size, state and exit code. box adds no command, log,
   code, path or name, and the server doesn't store your address. This is on by
   default, and `box tell --off` turns it off.
+- **Local telemetry stays on this machine.** `box` writes a 30-day secret-masked JSONL log of
+  run setup phases, MCP tool calls, and delivery latencies in its local cache folder for `box stats`.
+  Nothing is sent over the network; set `BOX_TELEMETRY=0` to disable it.
 - **Auto-updates.** `box mcp`, `box app`, and the host's tray and `boxd` check GitHub hourly and
   install checksum-verified releases on their configured channel. Disable with
   `box update --channel off` or `AGENT_BOX_NO_UPDATE=1`.

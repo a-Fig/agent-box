@@ -88,6 +88,8 @@ type jobMeta struct {
 	KeepSec int64 `json:"keepSec,omitempty"`
 	// envKey tells runs with different env apart, for superseding (#516).
 	envKey string
+	// attemptID links local telemetry without leaving this machine (#916).
+	attemptID string
 }
 
 // The bodies box posts to boxd are the dashboard's contract, internal/dash.
@@ -148,7 +150,8 @@ func (a *App) agent(worktree string) agentInfo {
 func (a *App) runInfo(ctx context.Context, rp repo, o RunOpts, sz mode.Size) jobMeta {
 	branch, _ := git(ctx, a.R, rp.Top, nil, "symbolic-ref", "-q", "--short", "HEAD")
 	return jobMeta{V: 1, Reason: o.Reason, Command: displayCommand(o.Cmd), Repo: rp.Origin,
-		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, User: o.User, KeepSec: int64(o.KeepFor / time.Second)}
+		Branch: branch, Agent: a.agent(rp.Top), Size: sz.Name, GPU: sz.GPU, User: o.User, KeepSec: int64(o.KeepFor / time.Second),
+		attemptID: o.attemptID}
 }
 
 func (m *jobMeta) setSource(source *dash.SourceRevision) {

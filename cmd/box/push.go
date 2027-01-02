@@ -256,6 +256,8 @@ type jobRecord struct {
 	// the one it was there (fleet_ticket.go).
 	Moved     string `json:"moved,omitempty"`
 	MovedFrom string `json:"movedFrom,omitempty"`
+	// AttemptID links client telemetry events across MCP, setup, watcher, and delivery (#916).
+	AttemptID string `json:"attemptId,omitempty"`
 }
 
 func (rec jobRecord) noticeJob() string {
@@ -325,7 +327,9 @@ type jobEnd struct {
 	Host       string               `json:"host,omitempty"`
 	Locator    *fleetHost           `json:"hostLocator,omitempty"` // identifies the target for bare job IDs
 	Cost       *cloudCost           `json:"cost,omitempty"`
-	Paused     []string             `json:"paused,omitempty"` // when box saw it paused (#319)
+	Paused     []string             `json:"paused,omitempty"`    // when box saw it paused (#319)
+	AttemptID  string               `json:"attemptId,omitempty"` // client telemetry attempt ID (#916)
+	EndedAt    *time.Time           `json:"endedAt,omitempty"`   // when the job ended (UTC), for delivery latency
 
 	endedAt time.Time // when the job ended, when endedElsewhere knows; not saved
 }
@@ -568,7 +572,7 @@ func (a *App) startWatch(info jobMeta, job string, host *fleetHost, gpu, throwaw
 	if err == nil && id.hostTag == "" {
 		host = &fleetHost{Remote: a.Remote, Project: a.Project, DashboardURL: a.dashboardURL}
 	}
-	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey}
+	rec := jobRecord{Job: job, Host: host, Source: info.Source, Thread: a.thread(), T3BaseDir: baseDir, Session: a.getenv("CLAUDE_CODE_SESSION_ID"), Reason: info.Reason, Command: info.Command, Worktree: info.Agent.Worktree, GPU: gpu, New: throwaway, Queued: queued, Env: info.envKey, AttemptID: info.attemptID}
 	if err == nil && (id.hostTag != "" || rec.Host != nil) {
 		_, err = rec.watchHost(id)
 	}
@@ -1150,6 +1154,13 @@ func (a *App) Watch(ctx context.Context, job string) error {
 		if end.Source == nil {
 			end.Source = rec.Source
 		}
+		if end.AttemptID == "" {
+			end.AttemptID = rec.AttemptID
+		}
+		if end.EndedAt == nil && !end.endedAt.IsZero() {
+			t := end.endedAt.UTC()
+			end.EndedAt = &t
+		}
 		end.Host = target.jobHostName
 		if rec.Host != nil && rec.Host.Kind != "" {
 			end.Locator = &fleetHost{
@@ -1176,14 +1187,17 @@ func (a *App) Watch(ctx context.Context, job string) error {
 // (#254).
 func (a *App) keepDelivering(ctx context.Context, rec jobRecord, end jobEnd) error {
 	wait, until := deliverWait, a.Now().Add(a.DeliverFor)
+	retries, totalBusy := 0, 0
 	for {
-		err := a.deliver(ctx, rec, end)
+		busy, err := a.deliverAttempt(ctx, rec, end, totalBusy, retries)
+		totalBusy += busy
 		if err == nil || ctx.Err() != nil || !a.Now().Before(until) {
 			if errors.Is(err, errSentElsewhere) {
 				return nil // that send has it; reconcile picks it up if it fails
 			}
 			return err
 		}
+		retries++
 		if !a.sleep(ctx, wait) {
 			return ctx.Err()
 		}
@@ -1243,6 +1257,10 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 			if tail == "" {
 				tail = lastTail
 			}
+			var endedAt time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				endedAt = j.EndedAt.UTC()
+			}
 			return jobEnd{
 				Code:       j.exitCode(),
 				Took:       j.took(id.Bare, a.Now()),
@@ -1251,6 +1269,7 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 				Completion: completionExited,
 				Source:     rec.Source,
 				Cost:       ch.makeCost(j, month),
+				endedAt:    endedAt,
 			}, true
 		case "lost":
 			month := ch.reportEnd(ctx, id, j)
@@ -1258,13 +1277,18 @@ func (a *App) followCloud(ctx context.Context, rec jobRecord, id jobID) (end job
 			if tail == "" {
 				tail = lastTail
 			}
+			var endedAt time.Time
+			if j.EndedAt != nil && !j.EndedAt.IsZero() {
+				endedAt = j.EndedAt.UTC()
+			}
 			return jobEnd{
-				Code:   exitPaused,
-				Lost:   true,
-				Took:   j.took(id.Bare, a.Now()),
-				Tail:   tail,
-				Source: rec.Source,
-				Cost:   ch.makeCost(j, month),
+				Code:    exitPaused,
+				Lost:    true,
+				Took:    j.took(id.Bare, a.Now()),
+				Tail:    tail,
+				Source:  rec.Source,
+				Cost:    ch.makeCost(j, month),
+				endedAt: endedAt,
 			}, true
 		}
 		if time.Since(startedCall) < 50*time.Millisecond {
@@ -1348,7 +1372,7 @@ func (a *App) follow(ctx context.Context, rec jobRecord, id jobID) (end jobEnd, 
 			if !res.ended.IsZero() {
 				t = max(0, int64(res.ended.Sub(start)/time.Second))
 			}
-			return jobEnd{Code: res.Code, Took: t, Tail: tail.lastLines(tailLines), Digest: res.Digest, Timing: res.Timing, Used: res.Used, Source: source, Paused: strings.Fields(res.paused)}, true
+			return jobEnd{Code: res.Code, Took: t, Tail: tail.lastLines(tailLines), Digest: res.Digest, Timing: res.Timing, Used: res.Used, Source: source, Paused: strings.Fields(res.paused), endedAt: res.ended}, true
 		case err == nil && res.State == statePaused && rec.GPU:
 			// A GPU box is stopped in My PC, not frozen, so its job doesn't
 			// come back. But paused is also what a PC out of reach looks
@@ -1465,29 +1489,38 @@ func (a *App) probe(ctx context.Context, id jobID) probeResult {
 // marker is made only after t3 accepted the push; a send under way holds the
 // .sending lease so a restarted watcher doesn't send alongside it.
 func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
+	_, err := a.deliverAttempt(ctx, rec, end, 0, 0)
+	return err
+}
+
+func (a *App) deliverAttempt(ctx context.Context, rec jobRecord, end jobEnd, priorBusy, sendRetries int) (int, error) {
 	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
-		return nil
+		return 0, nil
 	}
 	// Wait before taking the sending lease, so another watcher of this thread
 	// that finishes its wait first can take this end into its turn (#517).
 	// The .watch lease, still held, keeps reconcile from starting a second
 	// watcher meanwhile.
-	if !a.sleep(ctx, coalesceWait) || !a.waitUntilIdle(ctx, rec) {
-		return ctx.Err() // nil when the agent got it meanwhile
+	if !a.sleep(ctx, coalesceWait) {
+		return 0, ctx.Err()
+	}
+	idle, busyPolls := a.waitUntilIdle(ctx, rec)
+	if !idle {
+		return busyPolls, ctx.Err() // nil when the agent got it meanwhile
 	}
 	token, err := a.acquireLease(ctx, rec.Job, ".sending", sendLease)
 	if err != nil {
 		if errors.Is(err, errLeaseHeld) && !a.exists(rec.Job, ".notified") {
-			return errSentElsewhere // another watcher's turn is carrying it
+			return busyPolls, errSentElsewhere // another watcher's turn is carrying it
 		}
 		if errors.Is(err, errLeaseHeld) {
-			return nil
+			return busyPolls, nil
 		}
-		return err
+		return busyPolls, err
 	}
 	defer a.releaseLease(rec.Job, ".sending", token)
 	if a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
-		return nil // box_job, the hook, another watcher's turn, or a rerun has it
+		return busyPolls, nil // box_job, the hook, another watcher's turn, or a rerun has it
 	}
 	msg, folded := a.pushMessage(rec, end)
 	others := a.takeOwedEnds(ctx, rec)
@@ -1500,15 +1533,65 @@ func (a *App) deliver(ctx context.Context, rec jobRecord, end jobEnd) error {
 		msg += "\n\n" + o.msg
 	}
 	if err := a.Push.Send(ctx, rec.Thread, msg); err != nil {
-		return err // .ended stays, so box_* results keep offering it
+		return busyPolls, err // .ended stays, so box_* results keep offering it
 	}
 	a.markNotified(rec.Job, "watcher")
 	a.markFolded(rec.Job, folded)
+	a.recordEndDelivery(rec, end, "push", priorBusy+busyPolls, sendRetries, len(others), len(folded))
+	a.recordSupersededDeliveries(folded)
 	for _, o := range others {
 		a.markNotified(o.job, "watcher")
 		a.markFolded(o.job, o.folded)
+		a.recordEndDelivery(o.rec, o.end, "push", 0, 0, 0, len(o.folded))
+		a.recordSupersededDeliveries(o.folded)
 	}
-	return nil
+	return busyPolls, nil
+}
+
+// recordEndDelivery logs one delivery telemetry event for rec/end.
+func (a *App) recordEndDelivery(rec jobRecord, end jobEnd, method string, busyPolls, sendRetries, batched, superseded int) {
+	state := endState(end)
+	if state == "" {
+		state = stateDone
+	}
+	d := deliveryTelemetry{
+		Host:        end.Host,
+		HostKind:    hostKindOf(rec.Host),
+		Method:      method,
+		State:       state,
+		ExitCode:    telemetryIntPtr(end.Code),
+		BusyPolls:   busyPolls,
+		SendRetries: sendRetries,
+		Batched:     batched,
+		Superseded:  superseded,
+		Digest:      classifyDigest(end.Digest),
+		TailBytes:   len(end.Tail),
+	}
+	if d.Host == "" && rec.Host != nil {
+		d.Host = rec.Host.Name
+	}
+	fillDeliveryPhases(&d, end.Timing)
+	var endedAt time.Time
+	if end.EndedAt != nil {
+		endedAt = *end.EndedAt
+	}
+	attemptID := rec.AttemptID
+	if attemptID == "" {
+		attemptID = end.AttemptID
+	}
+	a.recordDelivery(attemptID, rec.Job, endedAt, d)
+}
+
+func (a *App) recordSupersededDeliveries(folded []string) {
+	for _, job := range folded {
+		rec, _ := a.readWatchRecord(job)
+		var end jobEnd
+		_ = readJSON(a.statePath(job, ".ended"), &end)
+		if rec.Job == "" {
+			rec.Job = job
+		}
+		a.recordEndDelivery(rec, end, "superseded", 0, 0, 0, 0)
+	}
 }
 
 // busyPoll is how long a watcher waits before it asks again whether a busy
@@ -1522,14 +1605,17 @@ const busyPoll = 15 * time.Second
 // and what is still owed when the turn ends goes in one message
 // (takeOwedEnds). It is false when nothing is left to send: the agent has the
 // end, or ctx ended.
-func (a *App) waitUntilIdle(ctx context.Context, rec jobRecord) bool {
+func (a *App) waitUntilIdle(ctx context.Context, rec jobRecord) (idle bool, busyPolls int) {
 	for {
 		if ctx.Err() != nil || a.exists(rec.Job, ".notified") || a.heldBySupersede(rec.Job) {
-			return false
+			return false, busyPolls
 		}
 		// A box_run call still open has the end to give (hold.go).
-		if !a.attached(rec.Job) && !a.threadBusy(ctx, rec.Thread) {
-			return true
+		if !a.attached(rec.Job) {
+			if !a.threadBusy(ctx, rec.Thread) {
+				return true, busyPolls
+			}
+			busyPolls++
 		}
 		a.sleep(ctx, busyPoll)
 	}
@@ -1574,6 +1660,8 @@ const coalesceWait = 5 * time.Second
 type owedEnd struct {
 	job, token, msg string
 	folded          []string
+	rec             jobRecord
+	end             jobEnd
 }
 
 // takeOwedEnds takes the sending lease of each other ended job of rec's
@@ -1617,7 +1705,7 @@ func (a *App) takeOwedEnds(ctx context.Context, rec jobRecord) []owedEnd {
 			continue
 		}
 		msg, folded := a.pushMessage(other, end)
-		out = append(out, owedEnd{job, token, msg, folded})
+		out = append(out, owedEnd{job, token, msg, folded, other, end})
 	}
 	return out
 }
