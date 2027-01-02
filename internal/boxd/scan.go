@@ -39,11 +39,13 @@ const jobStateFn = `jobstate() {
 
 // scanScript prints the box's counters (usageScript), then one line per job in the box:
 //
-//	J <job> <state> <exit|-> <exit mtime|0> <meta base64|-> <tail base64|->
+//	J <job> <state> <exit|-> <exit mtime|0> <meta base64|-> <tail base64|-> <times|->
+//
+// Times is the wrapper's .times with commas for its spaces (jobrun.go).
 //
 // It looks at the newest maxScanJobs jobs only (job names sort by start).
 // Jobs named in its arguments (ones boxd has already recorded as ended) get
-// "-" for meta and tail, so a long-lived box costs little to scan. One of them
+// "-" for meta, tail and times, so a long-lived box costs little to scan. One of them
 // with its .exit file is "done - 0" without reading anything: a done job's
 // state can't change, and reading it cost five forks and three execs per
 // ended job on every poll: with 200 ended jobs a scan took 1.6s, against 16ms
@@ -56,16 +58,18 @@ n=%d; first=$(( ${#logs[@]} > n ? ${#logs[@]} - n : 0 ))
 for l in "${logs[@]:first}"; do
   [ -f "$l" ] || continue # a FIFO or a device would hang the reads
   j=${l%%.log}
-  if [ -n "${skip[$j]}" ] && [ -f "$j.exit" ]; then echo "J $j done - 0 - -"; continue; fi
+  if [ -n "${skip[$j]}" ] && [ -f "$j.exit" ]; then echo "J $j done - 0 - - -"; continue; fi
   st=$(jobstate "$j")
   mt=0; [ -f "$j.exit" ] && mt=$(stat -c %%Y "$j.exit")
-  meta=-; tail=-
+  meta=-; tail=-; times=
   if [ -z "${skip[$j]}" ]; then
     [ -f "$j.meta" ] && meta=$(head -c %d "$j.meta" | base64 -w0)
     tail=$(tail -c %d "$l" | base64 -w0); [ -n "$tail" ] || tail=-
     [ -n "$meta" ] || meta=-
+    [ -f "$j.times" ] && read -r -n 100 times < "$j.times"
   fi
-  echo "J $j $st $mt $meta $tail"
+  times=${times// /,}; [[ $times =~ ^[0-9,]+$ ]] || times=-
+  echo "J $j $st $mt $meta $tail $times"
 done
 exit 0
 `, jobDir, maxScanJobs, dash.MaxJobMetaBytes, dash.TailBytes)
@@ -83,6 +87,7 @@ type scanned struct {
 	EndedAt *time.Time // the .exit file's mtime; nil when skipped and done
 	Meta    *meta      // nil when skipped or missing
 	Tail    string     // "" when skipped
+	Times   []int64    // .times in ms: lock wait, checkout, command; nil when skipped or not there
 	Skipped bool
 }
 
@@ -108,13 +113,15 @@ type meta struct {
 	QueuedAt  string `json:"queuedAt"`
 	StartedAt string `json:"startedAt"`
 	Ticket    string `json:"ticket"`
+	// Setup is what whoever started the job measured before its wrapper ran.
+	Setup *dash.RunSetup `json:"setup"`
 }
 
 func parseScan(out []byte, skipped map[string]bool) []scanned {
 	var jobs []scanned
 	for _, l := range strings.Split(string(out), "\n") {
 		f := strings.Fields(l)
-		if len(f) != 7 || f[0] != "J" || !validJob.MatchString(f[1]) {
+		if len(f) != 8 || f[0] != "J" || !validJob.MatchString(f[1]) {
 			continue
 		}
 		s := scanned{Job: f[1], State: f[2], Skipped: skipped[f[1]]}
@@ -134,9 +141,41 @@ func parseScan(out []byte, skipped map[string]bool) []scanned {
 		if b, err := base64.StdEncoding.DecodeString(f[6]); err == nil && f[6] != "-" {
 			s.Tail = tailOf(b)
 		}
+		s.Times = parseTimes(f[7])
 		jobs = append(jobs, s)
 	}
 	return jobs
+}
+
+func parseTimes(s string) []int64 {
+	f := strings.Split(s, ",")
+	if len(f) != 3 {
+		return nil
+	}
+	ms := make([]int64, 3)
+	for i := range f {
+		n, err := strconv.ParseInt(f[i], 10, 64)
+		if err != nil {
+			return nil
+		}
+		ms[i] = n
+	}
+	return ms
+}
+
+// phases is where the job's time went, or nil when nothing measured it.
+func (s scanned) phases() *dash.Phases {
+	var p dash.Phases
+	if s.Meta != nil && s.Meta.Setup != nil {
+		p.Box, p.BoxMs, p.SendMs = s.Meta.Setup.Box, &s.Meta.Setup.BoxMs, &s.Meta.Setup.SyncMs
+	}
+	if s.Times != nil {
+		p.LockMs, p.CheckoutMs, p.CommandMs = &s.Times[0], &s.Times[1], &s.Times[2]
+	}
+	if p == (dash.Phases{}) {
+		return nil
+	}
+	return &p
 }
 
 // tailOf trims a log's last bytes to start at a line (when one starts in

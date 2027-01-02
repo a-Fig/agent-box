@@ -2,6 +2,7 @@ package dash_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,5 +90,32 @@ func TestSizeUseOf(t *testing.T) {
 	got = dash.SizeUseOf([]dash.Job{short}, sizes, goldenNow.Add(-24*time.Hour), goldenNow)
 	if len(got) != 1 || got[0].Jobs != 1 || got[0].Smaller != "" || got[0].MemKnown != 0 {
 		t.Fatalf("gpu: %+v", got)
+	}
+}
+
+func TestPhaseTimesOf(t *testing.T) {
+	ms := func(n int64) *int64 { return &n }
+	queued := ran(1, 0, time.Minute, nil)
+	at := queued.StartedAt.Add(-90 * time.Second)
+	queued.QueuedAt = &at
+	queued.Phases = &dash.Phases{Box: "new", BoxMs: ms(30000), SendMs: ms(1000), LockMs: ms(3), CheckoutMs: ms(2000), CommandMs: ms(50000)}
+	waited := ran(2, 1, time.Minute, nil)
+	waited.Phases = &dash.Phases{Box: "ready", BoxMs: ms(200), SendMs: ms(3000), LockMs: ms(20000), CheckoutMs: ms(1000), CommandMs: ms(10000)}
+	noSetup := ran(3, 0, time.Minute, nil) // an older box: only the wrapper measured
+	noSetup.Phases = &dash.Phases{LockMs: ms(0), CheckoutMs: ms(1500), CommandMs: ms(30000)}
+	cancelled := ran(4, 130, time.Minute, nil)
+	cancelled.Phases = queued.Phases
+	got := dash.PhaseTimesOf([]dash.Job{queued, waited, noSetup, cancelled, ran(5, 0, time.Hour, nil)}, goldenNow.Add(-24*time.Hour), goldenNow)
+	want := []dash.PhaseTime{
+		{Phase: "queue", Jobs: 1, P50: 90, P90: 90, Total: 90},
+		{Phase: "box-new", Jobs: 1, P50: 30, P90: 30, Total: 30},
+		{Phase: "box-ready", Jobs: 1, P50: 0.2, P90: 0.2, Total: 0.2},
+		{Phase: "send", Jobs: 2, P50: 1, P90: 3, Total: 4},
+		{Phase: "lock", Jobs: 1, P50: 20, P90: 20, Total: 20},
+		{Phase: "checkout", Jobs: 3, P50: 1.5, P90: 2, Total: 4.5},
+		{Phase: "command", Jobs: 3, P50: 30, P90: 50, Total: 90},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 	write(died+".pid", "999999999\n") // no such process
 	write(fresh+".log", "new output\n")
 	write(fresh+".exit", "3\n")
+	write(fresh+".times", "0 1200 45000\n")
 
 	script := strings.Replace(scanScript, "cd "+jobDir+" ", "cd "+dir+" ", 1)
 	if script == scanScript {
@@ -46,7 +48,7 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if !strings.Contains(string(out), "J "+ended+" done - 0 - -\n") {
+	if !strings.Contains(string(out), "J "+ended+" done - 0 - - -\n") {
 		t.Errorf("ended job was read:\n%s", out)
 	}
 	jobs := parseScan(out, skip)
@@ -64,7 +66,7 @@ func TestScanScriptSkipsEndedJobs(t *testing.T) {
 		t.Errorf("died: %+v", s)
 	}
 	if s := byJob[fresh]; s.Skipped || s.State != "done" || s.Exit == nil || *s.Exit != 3 || s.EndedAt == nil ||
-		s.Tail != "new output\n" {
+		s.Tail != "new output\n" || !slices.Equal(s.Times, []int64{0, 1200, 45000}) {
 		t.Errorf("fresh: %+v", s)
 	}
 

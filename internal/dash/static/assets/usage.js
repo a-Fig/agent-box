@@ -5,7 +5,7 @@
 import { h, s, dur, bytes, plural, stamp } from "./dom.js";
 import { rove, hint } from "./tip.js";
 
-export { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS };
+export { runTimesTable, runTimesPlot, sizeUseTable, phaseTable, boxTimeBars, jobUse, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS };
 
 const SIZES = ["mini", "small", "medium", "large", "gpu"];
 // Each size keeps the color it had before mini (#606), which takes the next one.
@@ -531,6 +531,42 @@ function runTimesPlot(rt, by, scale = "log", width = 640) {
   return [
     rove(s("svg", { class: "bp-plot", viewBox: `0 0 ${W} ${height}`, role: "group", "aria-label": "Job run times (" + (scale === "linear" ? "linear" : "log") + " scale)" }, kids)),
     bpLegend(many, few),
+  ];
+}
+
+const PHASES = {
+  queue: ["Queue", "Waiting for room on the PC."],
+  "box-new": ["New box", "Creating a box and starting it."],
+  "box-started": ["Stopped box", "Starting the repo's box again."],
+  "box-reused": ["Reused box", "Taking an idle throwaway."],
+  "box-ready": ["Running box", "Finding the repo's box, which was up."],
+  send: ["Send", "Sending the worktree's snapshot. For a run that didn't queue, making it too."],
+  lock: ["Wait for checkout", "Waiting for the job ahead in the same box. Waits under half a second aren't counted."],
+  checkout: ["Check out", "Checking the snapshot out in the box. In a new box, waiting for its network too."],
+  command: ["Command", "The agent's own command. Time paused in My PC counts."],
+};
+const secs = (n) => (n < 10 ? n.toFixed(1) + "s" : dur(n));
+
+// ended is how many jobs passed or failed in the range, as for sizeUseTable. Every measured job
+// has a command time, so that row's count is how many were measured.
+function phaseTable(rows, ended = 0) {
+  if (!rows?.length) return none("No timings recorded in this range yet. They are kept for each job that ends.");
+  const all = rows.reduce((a, p) => a + p.total, 0);
+  const unmeasured = ended - Math.max(...rows.map((p) => p.jobs));
+  return [
+    figures(
+      "Phases",
+      [
+        ["", null],
+        ["Jobs", "Passed and failed jobs that had this phase."],
+        ["p50", "The median, of the jobs that had this phase."],
+        ["p90", "What nine in ten of those jobs took at most."],
+        ["Total", "Added up over those jobs."],
+        ["Share", "Of all the phases' time together."],
+      ],
+      rows.map((p) => [h("span", hint(PHASES[p.phase][1], {}, "phase-" + p.phase), PHASES[p.phase][0]), String(p.jobs), secs(p.p50), secs(p.p90), secs(p.total), all ? (100 * p.total / all).toFixed(1) + "%" : "—"]),
+    ),
+    unmeasured > 0 ? h("p", { class: "sub" }, plural(unmeasured, "more job") + " had no timings, from before they were recorded.") : null,
   ];
 }
 

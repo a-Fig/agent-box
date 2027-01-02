@@ -670,6 +670,7 @@ func (h *History) Range(rng string, live Live) dash.History {
 	}
 	h.mu.Unlock()
 	out.RunTimes = dash.RunTimesOf(jobs, start, now)
+	out.Phases = dash.PhaseTimesOf(jobs, start, now)
 	out.SizeUse = dash.SizeUseOf(jobs, HostConfig(false).Sizes, start, now)
 	var first time.Time
 	out.BoxTime, first = h.fillSamples(out.Buckets, step, live.MemCap)

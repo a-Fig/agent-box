@@ -395,7 +395,7 @@ func (w *world) history(since time.Time, perDay int) {
 		default:
 			j.State, j.Exit = dash.JobLost, nil
 		}
-		j.Usage = usageFor(j)
+		j.Usage, j.Phases = usageFor(j), phasesFor(j)
 		// Some jobs from before box run asked why.
 		if w.rnd.IntN(25) == 0 {
 			j.Reason = ""
@@ -440,6 +440,30 @@ func usageFor(j dash.Job) *dash.Usage {
 	u.MemAvg = u.MemMax * 7 / 10
 	u.SwapMax, u.MemSwapMax = ptr(swap), ptr(u.MemMax+swap)
 	return u
+}
+
+// phasesFor makes up where a finished job's time went, from its ID. A lost job has none.
+func phasesFor(j dash.Job) *dash.Phases {
+	if j.State == dash.JobLost {
+		return nil
+	}
+	hv := fnv.New64a()
+	hv.Write([]byte("phases " + j.ID))
+	rnd := rand.New(rand.NewPCG(hv.Sum64(), 0x237))
+	ms := func(least, most int64) *int64 { return ptr(least + rnd.Int64N(most-least)) }
+	p := &dash.Phases{Box: "ready", BoxMs: ms(100, 900), SendMs: ms(800, 9000), LockMs: ptr(int64(2)), CheckoutMs: ms(400, 5000)}
+	switch rnd.IntN(10) {
+	case 0, 1:
+		p.Box, p.BoxMs = "new", ms(18000, 55000)
+	case 2:
+		p.Box, p.BoxMs = "started", ms(5000, 12000)
+	case 3, 4:
+		p.Box, p.BoxMs = "reused", ms(400, 2500)
+	case 5:
+		p.LockMs = ms(5000, 240000)
+	}
+	p.CommandMs = ptr(max(0, j.EndedAt.Sub(j.StartedAt).Milliseconds()-*p.BoxMs-*p.SendMs-*p.LockMs-*p.CheckoutMs))
+	return p
 }
 
 // boxTime splits each size's box-hours in h: the time its jobs ran, then what is left. Some of
@@ -676,6 +700,7 @@ func (w *world) historyFor(rng string, done []dash.Job) dash.History {
 	h := w.span(start, step, n, w.now, done)
 	h.Range = rng
 	h.RunTimes = dash.RunTimesOf(done, start, w.now)
+	h.Phases = dash.PhaseTimesOf(done, start, w.now)
 	h.SizeUse = dash.SizeUseOf(done, w.machine.Config.Sizes, start, w.now)
 	h.BoxTime = boxTime(h, done, w.now)
 	back := time.Duration(n) * step

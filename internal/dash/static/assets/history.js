@@ -8,7 +8,7 @@ import { h, s, dur, bytes, stamp } from "./dom.js";
 import { S, api, changed } from "./store.js";
 import { empty, modeLabel, jobsHref, MODE_HINTS, RESULT_HINTS } from "./views.js";
 import { rove, hint } from "./tip.js";
-import { runTimesTable, runTimesPlot, sizeUseTable, boxTimeBars, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS } from "./usage.js";
+import { runTimesTable, runTimesPlot, sizeUseTable, phaseTable, boxTimeBars, RUN_BY, RUN_VIEWS, RUN_SCALES, SIZES, SIZE_COLORS } from "./usage.js";
 
 export { history };
 
@@ -478,6 +478,7 @@ const history = {
         chart("Box-hours by size", "How long boxes existed.", [sized(half, () => columns(B, range, (b) => b.boxHours.bySize, SIZES, (k) => slot(SIZE_COLORS.indexOf(k)), (v) => String(Math.round(v * 10) / 10))), legend(sizesSeen.length ? sizesSeen : SIZES, (k) => slot(SIZE_COLORS.indexOf(k)), undefined, (k) => SIZE_HINTS[k])]),
         chart("Memory in use", "Mean of the minute samples; the cap is " + bytes(Math.max(...B.map((b) => b.memCap))) + ".", sized(half, () => memory(B, range))),
         chart("How long jobs take", "Jobs that passed or failed, from start to end. Time paused in My PC counts; time in the queue doesn't.", [runBar, runBody], true),
+        chart("Where the time goes", "What each job waited for, from the queue to its command.", phaseTable(d.phases, d.runTimes?.all?.jobs), true),
         chart("How full each size gets", "What jobs used of their boxes. CPU and memory are apart, as a job can need a size for only one of them.", sizeUseTable(d.sizeUse, d.runTimes?.all?.jobs), true),
         chart("How boxes spend their time", "Each size's box time, from the minute samples.", boxTimeBars(d.boxTime, sizeSpecs, d.boxTimeSince), true),
         // The ranked bars share one color that is neither a mode's nor a result's.
