@@ -325,6 +325,35 @@ func TestBoxAddrRejectsHostAddressesOnOverlappingSubnets(t *testing.T) {
 	}
 }
 
+func TestSessionsPairingKeepsPublicURL(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Host != "pc.example.ts.net:7800" || req.Header.Get("X-Forwarded-Host") != req.Host ||
+			req.Header.Get("X-Forwarded-Proto") != "https" || req.Header.Get("DPoP") != "proof" {
+			t.Errorf("pairing request reached %q with headers %v", req.Host, req.Header)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer backend.Close()
+
+	r := testPorts(t, filepath.Join(t.TempDir(), "ports.json"))
+	in := portBox("sessions", "Running", "10.22.127.5", "3773")
+	in.Config[jobrun.SessionsKey] = "true"
+	r.Sync(context.Background(), []Instance{in})
+	// Send the synced route to the test server instead of the Incus address.
+	r.routes[7800].target = backend.Listener.Addr().String()
+	req := httptest.NewRequest("POST", "http://pc.example.ts.net:7800/oauth/token", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	req.Header.Set(LoginHeader, "owner@example.com")
+	req.Header.Set("DPoP", "proof")
+	req.Header.Set("X-Forwarded-Host", "spoofed.invalid")
+	req.Header.Set("X-Forwarded-Proto", "http")
+	w := httptest.NewRecorder()
+	Owners(r.Owners, r.proxy(7800)).ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("pairing: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestPortsProxyForwardsOwnersOnlyAndHidesWhoAsked(t *testing.T) {
 	var seen *http.Request
 	streaming, gone := make(chan struct{}), make(chan struct{})

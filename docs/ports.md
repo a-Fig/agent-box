@@ -99,9 +99,9 @@ box expose web off
   (the dashboard ignores cookies). A service worker stays with its port, which is why a freed
   port isn't given out again soon. A name of its own for each port would fix both; that needs a
   tailnet node or a Tailscale Service for each, and isn't built.
-- **`Host` is `localhost:<port>`**, which dev servers that check the host accept; GitHub
-  Codespaces forwards the same way. The name the caller used is in `X-Forwarded-Host`, and
-  `X-Forwarded-Proto` is `https`.
+- **Host names.** Dev servers get `Host: localhost:<port>`. The sessions box keeps the public
+  host and port because T3 Code checks the signed pairing request against that URL. Both get
+  the original host in `X-Forwarded-Host` and `https` in `X-Forwarded-Proto`.
 - **No login step.** The owner check uses the tailnet identity of the connection, so `curl` and
   an HTTP MCP client on the owner's devices work as a browser does.
 - **Other sites.** A page on another site can send the owner's browser to a published address
