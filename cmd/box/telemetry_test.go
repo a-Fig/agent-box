@@ -231,7 +231,7 @@ func TestDeliveryClaimsSurviveOldMarkersAndHostChanges(t *testing.T) {
 	// The saved end time is used as is, even for a job under a second long.
 	quick := "repo.20270115-120020-3333"
 	ended := time.Date(2027, 1, 15, 12, 0, 20, 400e6, time.UTC)
-	if err := writeJSON(a.statePath(quick, ".result"), jobEnd{Completion: completionExited, EndedAt: &ended}); err != nil {
+	if err := writeJSON(a.statePath(quick, ".result"), jobEnd{Completion: completionExited, EndedAt: &ended, Locator: &fleetHost{Remote: "pc", Project: "agents"}}); err != nil {
 		t.Fatal(err)
 	}
 	id, _ := parseJobID(quick)
