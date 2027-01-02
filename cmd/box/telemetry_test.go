@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/a-Fig/agent-box/internal/mode"
 )
 
 func TestTelemetryRecordReadPruneAndOptOut(t *testing.T) {
@@ -726,5 +729,19 @@ func TestRunSetupTelemetry(t *testing.T) {
 	s1 := setups[1].Setup
 	if s1.Outcome != "refused" || s1.Why != refusedMyPC {
 		t.Errorf("unexpected setup[1]: %+v", s1)
+	}
+}
+
+// A refusal is recorded with its reason whoever turned the run away: the
+// fleet manager's line gets here without routeRun refusing.
+func TestRefusedRunTelemetrySaysWhy(t *testing.T) {
+	a := &App{Err: io.Discard}
+	o := RunOpts{trace: newRunTrace("a-1", time.Now())}
+	refused := &fleetRefusal{pick: fleetPick{Action: pickRefuse, Why: refusedFull, Reason: "no room for a mini box"}}
+	if _, err := a.refuseRun(context.Background(), o, mode.Size{}, jobMeta{}, refused); err != nil {
+		t.Fatal(err)
+	}
+	if s := o.trace.setup; s.FailPhase != "route" || s.Why != refusedFull {
+		t.Errorf("fail phase %q, why %q", s.FailPhase, s.Why)
 	}
 }

@@ -191,6 +191,9 @@ func (a *App) snapshotRun(ctx context.Context, prepared *fleetRun) (err error) {
 // refuseRun says why nothing started, and what would fit.
 func (a *App) refuseRun(ctx context.Context, o RunOpts, sz mode.Size, info jobMeta, refused *fleetRefusal) (JobResult, error) {
 	pick, candidates := refused.pick, refused.candidates
+	if o.trace != nil && refused.setupErr == nil {
+		o.trace.setup.FailPhase, o.trace.setup.Why = "route", pick.Why
+	}
 	if pick.Invalid {
 		return JobResult{Code: 2}, fmt.Errorf("%s", pick.Reason)
 	}
@@ -254,10 +257,6 @@ func (a *App) routeRun(ctx context.Context, o RunOpts, sz mode.Size, targets []f
 			continue
 		}
 		if pick.Action == pickRefuse {
-			if o.trace != nil {
-				o.trace.setup.FailPhase = "route"
-				o.trace.setup.Why = pick.Why
-			}
 			refused.pick, refused.candidates = pick, candidates
 			return JobResult{}, refused, nil
 		}

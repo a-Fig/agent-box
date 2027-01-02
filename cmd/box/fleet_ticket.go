@@ -208,6 +208,9 @@ func (a *App) runTicket(ctx context.Context, o RunOpts, sz mode.Size, targets []
 	a.holdCloudPause(cands, &prepared.cloudPaused)
 	last.candidates, last.pick = cands, pickFleetHost(cands, req)
 	if last.pick.Action != pickRefuse {
+		if o.trace != nil {
+			o.trace.setup.FailPhase, o.trace.setup.Why = "route", ans.Why
+		}
 		fmt.Fprintf(a.Err, "box: refused: other runs in the fleet's queue have the room there is (%s); nothing started\n", waitText(ans.Why))
 		return JobResult{State: statePaused, Code: exitPaused}, nil
 	}
