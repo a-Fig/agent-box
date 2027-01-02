@@ -94,6 +94,8 @@ const (
 	// PortKey is the one port in the box that boxd publishes to the tailnet
 	// (docs/ports.md); an agent or `box expose` sets it.
 	PortKey = "user.box.port"
+	// SessionsKey marks the T3 Code sessions box and its persistent volume.
+	SessionsKey = "user.box.sessions"
 	// ServiceKey marks a service box ("true"): boxd starts it when it is
 	// stopped while boxes may run and is exempt from expiry (docs/services.md).
 	ServiceKey = "user.box.service"
