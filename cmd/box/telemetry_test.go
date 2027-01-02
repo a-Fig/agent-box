@@ -750,6 +750,7 @@ func TestRefusedRunTelemetrySaysWhy(t *testing.T) {
 // re-read, not a new delivery that took all the time since the push.
 func TestReadAfterOldPushIsNoDelivery(t *testing.T) {
 	const pushed, unread = "agent-box.20261123-110000-0001", "agent-box.20261123-110000-0002"
+	const ticket, started = "agent-box.20261123-110000-0003", "agent-box.20261123-110000-0004"
 	f := &fakePC{t: t, insts: []instance{{Name: "agent-box", Status: "Running"}}, log: "ok\n", exit: "0\n"}
 	a, _ := testApp(f)
 	a.StateDir = filepath.Join(t.TempDir(), "jobs")
@@ -758,7 +759,14 @@ func TestReadAfterOldPushIsNoDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.markNotified(pushed, "watcher")
-	for _, id := range []string{pushed, pushed, unread} {
+	// A queued run that started, read by the ID it waited under.
+	for _, rec := range []jobRecord{{Job: ticket, Moved: started}, {Job: started}} {
+		if err := writeJSON(a.statePath(rec.Job, ".json"), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.markNotified(ticket, "moved")
+	for _, id := range []string{pushed, pushed, unread, ticket} {
 		if _, st := (pushEnv{a: a}).call(t, "box_job", map[string]any{"id": id}); st["state"] != stateDone {
 			t.Fatalf("box_job %s = %v", id, st)
 		}
@@ -777,8 +785,8 @@ func TestReadAfterOldPushIsNoDelivery(t *testing.T) {
 			rereads++
 		}
 	}
-	if len(delivered) != 1 || !strings.Contains(delivered[0], unread) {
-		t.Errorf("deliveries = %v, want only %s", delivered, unread)
+	if len(delivered) != 2 || !strings.Contains(delivered[0], unread) || !strings.Contains(delivered[1], started) {
+		t.Errorf("deliveries = %v, want %s and %s", delivered, unread, started)
 	}
 	if rereads != 2 {
 		t.Errorf("%d re-reads, want 2", rereads)

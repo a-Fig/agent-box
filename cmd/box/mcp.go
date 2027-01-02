@@ -901,8 +901,12 @@ func callTool(ctx context.Context, base *App, params json.RawMessage, notify fun
 		}
 		tmeta.JobMode = "follow"
 		tmeta.WaitZero = args.Wait == "0" || args.Wait == "0s"
-		wasDelivered := a.exists(effectiveID, ".notified") || lookup.app.deliveryMethod(effectiveID) != "" ||
-			(effectiveID != args.ID && (a.exists(args.ID, ".notified") || lookup.app.deliveryMethod(args.ID) != ""))
+		told := func(job string) bool { // a started ticket's marker says "moved", not that its end was told
+			who := a.notifiedBy(job)
+			return who != "" && who != "moved"
+		}
+		wasDelivered := told(effectiveID) || lookup.app.deliveryMethod(effectiveID) != "" ||
+			(effectiveID != args.ID && (told(args.ID) || lookup.app.deliveryMethod(args.ID) != ""))
 		tmeta.PostPushReread = lookup.app.wasPushedOrHeld(effectiveID) ||
 			(effectiveID != args.ID && lookup.app.wasPushedOrHeld(args.ID))
 		activeWatch := !wasDelivered && !a.exists(effectiveID, ".ended") &&
