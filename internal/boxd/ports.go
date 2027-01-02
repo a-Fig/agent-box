@@ -98,9 +98,10 @@ type applied struct {
 // route is where a public port forwards. Its context ends when the route
 // changes or goes, which closes the WebSockets through it.
 type route struct {
-	target string // the box's address and port; "" while the box is down
-	ctx    context.Context
-	cancel context.CancelFunc
+	target       string // the box's address and port; "" while the box is down
+	preserveHost bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 // BoxPort is the port a box asks to publish, or 0.
@@ -237,15 +238,18 @@ func (p *Ports) Sync(ctx context.Context, ins []Instance) {
 	if p.routes == nil {
 		p.routes, p.live = map[int]*route{}, map[string]applied{}
 	}
+	preserveHost := func(pub int) bool {
+		return asking[boxOf[pub]].Config[jobrun.SessionsKey] == "true"
+	}
 	for pub, r := range p.routes {
-		if target, ok := targets[pub]; !ok || target != r.target {
+		if target, ok := targets[pub]; !ok || target != r.target || preserveHost(pub) != r.preserveHost {
 			r.cancel()
 			delete(p.routes, pub)
 		}
 	}
 	for pub, target := range targets {
 		if p.routes[pub] == nil {
-			r := &route{target: target}
+			r := &route{target: target, preserveHost: preserveHost(pub)}
 			r.ctx, r.cancel = context.WithCancel(context.Background())
 			p.routes[pub] = r
 		}
@@ -454,18 +458,21 @@ func (p *Ports) boxAddr(in Instance) string {
 
 // proxy forwards a request that passed the owner check to the box publishing
 // pub. The box gets no tailnet identity and no word of the dashboard: every
-// Tailscale-* header is dropped. Host is localhost:<port>, which dev servers
-// that check it accept (GitHub Codespaces forwards the same way); the name
-// the caller used is in X-Forwarded-Host.
+// Tailscale-* header is dropped. Dev servers expect localhost. T3 Code verifies
+// DPoP against the public URL, including the port, so it needs the original Host.
 func (p *Ports) proxy(pub int) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
-			target := r.Out.Context().Value(targetKey{}).(string)
-			r.SetURL(&url.URL{Scheme: "http", Host: target})
+			rt := r.Out.Context().Value(routeKey{}).(*route)
+			r.SetURL(&url.URL{Scheme: "http", Host: rt.target})
 			r.SetXForwarded()
 			r.Out.Header.Set("X-Forwarded-Proto", "https") // the caller's side is always tailscale serve's HTTPS
-			_, port, _ := net.SplitHostPort(target)
-			r.Out.Host = "localhost:" + port
+			if rt.preserveHost {
+				r.Out.Host = r.In.Host
+			} else {
+				_, port, _ := net.SplitHostPort(rt.target)
+				r.Out.Host = "localhost:" + port
+			}
 			for name := range r.Out.Header {
 				if strings.HasPrefix(name, "Tailscale-") {
 					r.Out.Header.Del(name)
@@ -490,14 +497,14 @@ func (p *Ports) proxy(pub int) http.Handler {
 			return
 		}
 		// The request ends with the route, a WebSocket through it included.
-		ctx, cancel := context.WithCancel(context.WithValue(r.Context(), targetKey{}, rt.target))
+		ctx, cancel := context.WithCancel(context.WithValue(r.Context(), routeKey{}, rt))
 		defer cancel()
 		defer context.AfterFunc(rt.ctx, cancel)()
 		rp.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-type targetKey struct{}
+type routeKey struct{}
 
 func (p *Ports) listen(addr string) (net.Listener, error) {
 	if p.Listen != nil {

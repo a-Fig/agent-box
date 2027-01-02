@@ -205,7 +205,7 @@ func (a *App) SessionsUp(ctx context.Context, o sessionsUpOpts) error {
 
 // sessionsKey marks the box and the volume as cloud sessions', so nobody else's of the same name
 // is changed or deleted.
-const sessionsKey = "user.box.sessions"
+const sessionsKey = jobrun.SessionsKey
 
 var errNotOurs = fmt.Errorf("there is already a box or volume named %s that isn't for cloud sessions", sessionsBox)
 
