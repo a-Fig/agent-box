@@ -2132,7 +2132,9 @@ func (a *App) endedElsewhere(ctx context.Context, id jobID) (jobEnd, bool) {
 		if end.Source == nil {
 			end.Source = a.savedJobSource(id)
 		}
-		if end.Took > 0 {
+		if end.EndedAt != nil {
+			end.endedAt = *end.EndedAt
+		} else if end.Took > 0 { // a record from before box saved the end time
 			end.endedAt = jobStart(id.Bare).Add(time.Duration(end.Took) * time.Second)
 		}
 		return end, true

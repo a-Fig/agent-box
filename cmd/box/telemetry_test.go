@@ -186,6 +186,60 @@ func TestTelemetrySanitizesUnvalidatedMCPInputsAndDedupsDelivery(t *testing.T) {
 	}
 }
 
+func TestDeliveryClaimsSurviveOldMarkersAndHostChanges(t *testing.T) {
+	now := time.Date(2027, 1, 15, 12, 0, 30, 0, time.UTC)
+	a := &App{
+		Remote:   "pc",
+		Project:  "agents",
+		StateDir: filepath.Join(t.TempDir(), "jobs"),
+		Now:      func() time.Time { return now },
+		Getenv:   func(string) string { return "" },
+	}
+	if err := os.MkdirAll(a.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := deliveryTelemetry{Method: "box_job", State: stateDone}
+
+	// Pushed before telemetry existed: a read claims the delivery, and later
+	// reads are still re-reads of a push.
+	pushed := "repo.20270115-120000-1111"
+	a.markNotified(pushed, "watcher")
+	for range 2 {
+		if !a.wasPushedOrHeld(pushed) {
+			t.Error("a read of a pushed job isn't counted as a re-read")
+		}
+		a.recordDelivery("", pushed, time.Time{}, d)
+	}
+
+	// The default host changed after the job started: its bare ID still means
+	// the host saved with it.
+	bare := "repo.20270115-120010-2222"
+	old := fleetHost{Remote: "old", Project: "agents"}
+	if err := writeJSON(a.statePath(bare, ".json"), jobRecord{Job: bare, Host: &old}); err != nil {
+		t.Fatal(err)
+	}
+	qual, err := qualifyJobID(old, bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bareKey, _ := a.canonicalDeliveryKey(bare)
+	_, qualKey, _ := a.canonicalDeliveryKey(qual.ID)
+	if bareKey != qualKey {
+		t.Errorf("bare key %q, qualified key %q: want the same", bareKey, qualKey)
+	}
+
+	// The saved end time is used as is, even for a job under a second long.
+	quick := "repo.20270115-120020-3333"
+	ended := time.Date(2027, 1, 15, 12, 0, 20, 400e6, time.UTC)
+	if err := writeJSON(a.statePath(quick, ".result"), jobEnd{Completion: completionExited, EndedAt: &ended}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := parseJobID(quick)
+	if end, ok := a.endedElsewhere(context.Background(), id); !ok || !end.endedAt.Equal(ended) {
+		t.Errorf("endedElsewhere = (%v, %v), want %v", end.endedAt, ok, ended)
+	}
+}
+
 func TestStatsQueuedStartAndHookBatchingCountsOnce(t *testing.T) {
 	now := time.Date(2027, 1, 15, 18, 0, 0, 0, time.UTC)
 	events := []telemetryEvent{

@@ -528,8 +528,14 @@ func (a *App) canonicalDeliveryKey(job string) (resolved, key string, ok bool) {
 		return "", "", false
 	}
 	tag := id.hostTag
-	if tag == "" && (a.Remote != "" || a.Project != "") {
-		if t, err := jobHostTag(fleetHost{Remote: a.Remote, Project: a.Project}); err == nil {
+	if tag == "" {
+		// A bare ID belongs to the host saved with the job: the default host may
+		// have changed since.
+		host := fleetHost{Remote: a.Remote, Project: a.Project}
+		if rec, err := a.readWatchRecord(id.ID); err == nil && rec.Host != nil {
+			host = *rec.Host
+		}
+		if t, err := jobHostTag(host); err == nil {
 			tag = t
 		}
 	}
@@ -569,9 +575,11 @@ func (a *App) wasPushedOrHeld(job string) bool {
 	switch a.deliveryMethod(job) {
 	case "push", "hook", "held":
 		return true
-	case "inline", "box_job", "cancelled", "superseded":
+	case "inline", "cancelled", "superseded":
 		return false
 	}
+	// A box_job claim can follow a push that left only .notified (telemetry was
+	// off, or an older box sent it), so .notified still decides.
 	switch a.notifiedBy(job) {
 	case "watcher", "hook", "box_run":
 		return true
